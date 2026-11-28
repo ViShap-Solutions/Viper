@@ -36,7 +36,7 @@ internal static class Emitter
         writer.Line($"public {self}()");
         writer.Open();
         foreach (string contract in body.ContractClasses)
-            writer.Line($"Add(new {contract}());");
+            writer.Line($"Add(static () => new {contract}());");
         foreach (string supported in body.Supported)
             writer.Line($"Add({supported});");
         foreach (var info in body.TypeInfos)
@@ -68,6 +68,7 @@ internal static class Emitter
         writer.Open();
 
         Constructor(writer, contract);
+        AccessorMethods(writer, contract);
         writer.Line();
         Create(writer, contract);
         writer.Line();
@@ -76,6 +77,7 @@ internal static class Emitter
         ReadPositional(writer, contract);
         writer.Line();
         ReadKeyed(writer, contract);
+        Values(writer, contract);
         Accessors(writer, contract);
 
         writer.Close();
@@ -103,8 +105,146 @@ internal static class Emitter
         writer.Line($"canBeConstructed: {(contract.CanBeConstructed ? "true" : "false")})");
         writer.Outdent();
         writer.Outdent();
-        writer.Line("{");
-        writer.Line("}");
+        writer.Open();
+        UseConstructor(writer, contract);
+        UseAccessors(writer, contract);
+        writer.Close();
+    }
+
+    /// <summary>
+    /// The values a type read through a constructor is read into — one field per member, starting at the
+    /// value a keyed payload that leaves the member out gives it — the table that assigns them, and the
+    /// call that makes the instance from them and assigns the members the constructor does not take.
+    /// </summary>
+    private static void UseConstructor(CodeWriter writer, ContractModel contract)
+    {
+        if (contract.Constructor is not { } constructor)
+            return;
+
+        var members = contract.Members.ToArray();
+        var starts = constructor.Starts.ToArray();
+
+        writer.Line("UseConstructor(");
+        writer.Indent();
+        writer.Line("static () => new Values(),");
+        writer.Line($"new {Contracts}.MemberAccessors<Values>()");
+        writer.Indent();
+        for (int index = 0; index < members.Length; index++)
+        {
+            string member = members[index].TypeName;
+            string separator = index == members.Length - 1 ? "," : string.Empty;
+            writer.Line($".Member<{member}>({Getter("Values", member, $"ValueGet{index}")}, {Setter("Values", member, $"ValueSet{index}")}){separator}");
+        }
+        writer.Outdent();
+        writer.Line("static (ref Values values) =>");
+        writer.Open();
+        string arguments = string.Join(", ", constructor.ParameterMembers.Select(member => $"values.{Field(member)}"));
+        writer.Line($"var value = {string.Format(CultureInfo.InvariantCulture, constructor.Call, arguments)};");
+        for (int index = 0; index < members.Length; index++)
+        {
+            if (starts[index].Length != 0)
+                continue;
+
+            string field = Field(index);
+            writer.Line($"if (values.Has{field})");
+            writer.Indent();
+            writer.Line(string.Format(CultureInfo.InvariantCulture, members[index].Set!, $"values.{field}"));
+            writer.Outdent();
+        }
+        writer.Line("return value;");
+        writer.Close();
+        writer.Outdent();
+        writer.Line(");");
+    }
+
+    private static string Field(int index) => "M" + index.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The values of a type read through a constructor, as a struct, so nothing is boxed.</summary>
+    private static void Values(CodeWriter writer, ContractModel contract)
+    {
+        if (contract.Constructor is not { } constructor)
+            return;
+
+        var members = contract.Members.ToArray();
+        var starts = constructor.Starts.ToArray();
+
+        writer.Line();
+        writer.Line("private struct Values");
+        writer.Open();
+        writer.Line("public Values()");
+        writer.Open();
+        writer.Close();
+        for (int index = 0; index < members.Length; index++)
+        {
+            string field = Field(index);
+            writer.Line();
+            writer.Line($"public {members[index].TypeName} {field} = {(starts[index].Length == 0 ? "default!" : starts[index])};");
+            if (starts[index].Length == 0)
+                writer.Line($"public bool Has{field};");
+        }
+        writer.Close();
+    }
+
+    /// <summary>
+    /// The accessor table the serializer walks: one entry per member, in the order of the description,
+    /// each a pair of delegates to the methods <see cref="AccessorMethods"/> writes, closed over the
+    /// contract. The delegates are created in the constructor, which runs once per context, and the
+    /// methods are compiled when the serializer first calls them.
+    /// </summary>
+    private static void UseAccessors(CodeWriter writer, ContractModel contract)
+    {
+        string type = contract.TypeName;
+        var members = contract.Members.ToArray();
+        writer.Line($"UseAccessors(new {Contracts}.MemberAccessors<{type}>()");
+        writer.Indent();
+        for (int index = 0; index < members.Length; index++)
+        {
+            string getter = Getter(type, members[index].TypeName, $"MemberGet{index}");
+            writer.Line(contract.Constructor is null
+                ? $".Member<{members[index].TypeName}>({getter}, {Setter(type, members[index].TypeName, $"MemberSet{index}")})"
+                : $".Member<{members[index].TypeName}>({getter})");
+        }
+        writer.Outdent();
+        writer.Line(");");
+    }
+
+    private static string Getter(string owner, string member, string method) =>
+        $"new {Contracts}.MemberGetter<{owner}, {member}>({method})";
+
+    private static string Setter(string owner, string member, string method) =>
+        $"new {Contracts}.MemberSetter<{owner}, {member}>({method})";
+
+    /// <summary>
+    /// The instance methods the accessor tables point at: per member, a getter and — unless the type is read through
+    /// a constructor — a setter, reaching the member exactly as <c>Write</c> and the read methods do; for a
+    /// type read through a constructor, a getter and a setter of each field of its values.
+    /// </summary>
+    private static void AccessorMethods(CodeWriter writer, ContractModel contract)
+    {
+        string type = contract.TypeName;
+        var members = contract.Members.ToArray();
+        for (int index = 0; index < members.Length; index++)
+        {
+            string member = members[index].TypeName;
+            writer.Line();
+            writer.Line($"private {member} MemberGet{index}(in {type} value) => {members[index].Get};");
+            if (contract.Constructor is null)
+                writer.Line($"private void MemberSet{index}(ref {type} value, {member} member) {{ {string.Format(CultureInfo.InvariantCulture, members[index].Set!, "member")} }}");
+        }
+
+        if (contract.Constructor is not { } constructor)
+            return;
+
+        var starts = constructor.Starts.ToArray();
+        for (int index = 0; index < members.Length; index++)
+        {
+            string field = Field(index);
+            string member = members[index].TypeName;
+            string mark = starts[index].Length == 0 ? $" values.Has{field} = true;" : string.Empty;
+            writer.Line();
+            writer.Line($"private {member} ValueGet{index}(in Values values) => values.{field};");
+            writer.Line($"private void ValueSet{index}(ref Values values, {member} member) {{ values.{field} = member;{mark} }}");
+        }
     }
 
     private static void Create(CodeWriter writer, ContractModel contract)
@@ -136,7 +276,7 @@ internal static class Emitter
     private static void ReadPositional(CodeWriter writer, ContractModel contract)
     {
         string signature = $"public override void ReadPositional(ref {Contracts}.MemberReader reader, ref {contract.TypeName} value)";
-        if (contract.IsKeyed)
+        if (contract.IsKeyed || contract.Constructor is not null)
         {
             writer.Line($"{signature} =>");
             writer.Indent();
@@ -148,14 +288,14 @@ internal static class Emitter
         writer.Line(signature);
         writer.Open();
         foreach (var member in contract.Members)
-            writer.Line(string.Format(CultureInfo.InvariantCulture, member.Set, $"reader.Member<{member.TypeName}>()"));
+            writer.Line(string.Format(CultureInfo.InvariantCulture, member.Set!, $"reader.Member<{member.TypeName}>()"));
         writer.Close();
     }
 
     private static void ReadKeyed(CodeWriter writer, ContractModel contract)
     {
         string signature = $"public override bool ReadKeyed(ref {Contracts}.MemberReader reader, int key, ref {contract.TypeName} value)";
-        if (!contract.IsKeyed)
+        if (!contract.IsKeyed || contract.Constructor is not null)
         {
             writer.Line($"{signature} =>");
             writer.Indent();
@@ -172,7 +312,7 @@ internal static class Emitter
         {
             writer.Line($"case {member.Key!.Value.ToString(CultureInfo.InvariantCulture)}:");
             writer.Indent();
-            writer.Line(string.Format(CultureInfo.InvariantCulture, member.Set, $"reader.Member<{member.TypeName}>()"));
+            writer.Line(string.Format(CultureInfo.InvariantCulture, member.Set!, $"reader.Member<{member.TypeName}>()"));
             writer.Line("return true;");
             writer.Outdent();
         }

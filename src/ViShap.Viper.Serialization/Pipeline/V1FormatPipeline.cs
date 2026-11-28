@@ -26,7 +26,7 @@ internal sealed class V1FormatPipeline(
 
     public EncodedFrame Write<T>(T data, ref OperationState state)
     {
-        var payload = new PayloadBuffer(state.Limits.MaxPayloadBytes, "payload");
+        var payload = PayloadBuffer.Rent(state.Limits.MaxPayloadBytes, "payload");
         try
         {
             var writer = new WireWriter(payload, ref state);
@@ -42,16 +42,7 @@ internal sealed class V1FormatPipeline(
             state.Phases.CheckCompressed(length, "Compressed payload length");
             state.Phases.CheckEncrypted(length, "On-disk payload length");
 
-            var headerBytes = WriteHeader(Header(ref state, [], uncompressedLength: 0, onDiskLength: length), ref state);
-            try
-            {
-                return EncodedFrame.Of(headerBytes, payload, state.Limits.MaxWireBytes);
-            }
-            catch
-            {
-                headerBytes.Dispose();
-                throw;
-            }
+            return EncodedFrame.OfPlain(state.PreserveReferences, payload, state.Limits.MaxWireBytes);
         }
         catch
         {
@@ -188,7 +179,7 @@ internal sealed class V1FormatPipeline(
 
     private static PayloadBuffer WriteHeader(in BinaryFormatHeaderV1 header, ref OperationState state)
     {
-        var headerBytes = new PayloadBuffer(state.Limits.MaxWireBytes, "wire");
+        var headerBytes = PayloadBuffer.Rent(state.Limits.MaxWireBytes, "wire");
         try
         {
             var writer = new WireWriter(headerBytes, ref state);
@@ -233,9 +224,18 @@ internal sealed class V1FormatPipeline(
         out long consumed)
     {
         var budget = WireBudget(ref state);
-        var header = ReadHeader(
-            HeaderPrefix(source, budget), source.Length, budget, ref state,
-            out int headerLength, out var phases);
+        var prefix = HeaderPrefix(source, budget);
+
+        if (BinaryFormatHeaderV1.TryReadPlain(prefix, out var plain, out int plainLength))
+        {
+            CheckPlain(plain, plainLength, source.Length, budget, ref state);
+            consumed = plainLength + (long)plain.OnDiskLength;
+
+            var reader = new WireReader(source.Slice(plainLength, plain.OnDiskLength), ref state);
+            return DecodePayload(ref reader, target, plain.PreserveReferences);
+        }
+
+        var header = ReadHeader(prefix, source.Length, budget, ref state, out int headerLength, out var phases);
 
         consumed = headerLength + (long)header.OnDiskLength;
 
@@ -313,6 +313,16 @@ internal sealed class V1FormatPipeline(
         out int headerLength,
         out PayloadPhases phases)
     {
+        if (BinaryFormatHeaderV1.TryReadPlain(prefix, out var plain, out headerLength))
+        {
+            CheckPlain(plain, headerLength, available, budget, ref state);
+            phases = new PayloadPhases(
+                catalog.ResolveCompression(CompressionAlgorithm.None, null),
+                catalog.ResolveChecksum(ChecksumAlgorithm.None, null),
+                catalog.ResolveEncryption(EncryptionAlgorithm.None, null));
+            return plain;
+        }
+
         var headerReader = new WireReader(prefix, ref state, budget);
         var header = BinaryFormatHeaderV1.ReadFrom(ref headerReader);
         headerLength = (int)headerReader.Consumed;
@@ -348,6 +358,31 @@ internal sealed class V1FormatPipeline(
     /// Two-phase framing: the declared size is compared with the configured maximum and with the
     /// bytes that can still arrive before a buffer is allocated for it or its bytes are waited for.
     /// </summary>
+    /// <summary>
+    /// Holds a header with no service record to what <see cref="ReadHeader"/> holds every header to, in
+    /// the same order: its declared lengths against the limits, the integrity the serializer requires,
+    /// and its payload against the bytes that can still arrive.
+    /// </summary>
+    private static void CheckPlain(
+        in BinaryFormatHeaderV1 header,
+        int headerLength,
+        long available,
+        WireBudget budget,
+        ref OperationState state)
+    {
+        header.CheckLengths(state.Limits);
+
+        if (state.RequireEncryption)
+            throw new BinaryIntegrityException(
+                "The payload is not encrypted, but this serializer requires encrypted input.");
+
+        if (state.RequireChecksum)
+            throw new BinaryIntegrityException(
+                "The payload carries no checksum, but this serializer requires one.");
+
+        CheckOnDiskLength(header, headerLength, available, budget);
+    }
+
     private static void CheckOnDiskLength(
         in BinaryFormatHeaderV1 header,
         int headerLength,

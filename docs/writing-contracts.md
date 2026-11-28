@@ -3,9 +3,10 @@
 The serializer describes each member-encoded type by reflection the first time it meets it, and the
 [source generator](generator.md) writes that description at build time instead. A contract can also be
 written by hand: a class deriving from `TypeContract<T>` that states the type's layout and members and
-reads and writes them in plain code, added to a `BinarySerializerContext` of your own. Everything around
-the members stays with the serializer — nulls, object references, union tags, field keys and lengths,
-depth, limits — and every call the contract makes is checked.
+reads and writes them in plain code, or hands the serializer a table of accessors to them, added to a
+`BinarySerializerContext` of your own. Everything around the members stays with the serializer — nulls,
+object references, union tags, field keys and lengths, depth, limits — and everything the contract does
+is checked against what it states.
 
 Write one by hand for a type the generator leaves to reflection — a type declared in another assembly,
 or one with a member that implements an interface explicitly ([VPR019](generator.md#vpr019)) — or when
@@ -115,6 +116,53 @@ public sealed class GeometryContracts : BinarySerializerContext
 member-encoded type the context holds no contract for is a `BinaryConfigurationException` naming it,
 instead of a description by reflection.
 
+## A contract created on first use
+
+`Add(new PointContract())` creates the contract with the context. A context that lists many types and a
+process that uses a few of them can instead add each contract as the function that creates it: the
+serializer calls the function the first time an operation looks the type up, keeps the contract it
+returns, and never calls it again. The source generator adds its contracts this way.
+
+```csharp
+using ViShap.Viper;
+using ViShap.Viper.Contracts;
+
+public sealed class Reading
+{
+    public int Value { get; set; }
+}
+
+public sealed class SensorContracts : BinarySerializerContext
+{
+    public SensorContracts()
+    {
+        Add(static () => new ReadingContract());
+        Add(SupportedTypes.Object<Reading>());
+    }
+
+    private sealed class ReadingContract() : TypeContract<Reading>(
+        MemberLayout.Positional,
+        [new("Value", typeof(int), null)],
+        canBeConstructed: true)
+    {
+        public override Reading Create() => new();
+
+        public override void Write(ref MemberWriter writer, in Reading value) => writer.Member(value.Value);
+
+        public override void ReadPositional(ref MemberReader reader, ref Reading value) =>
+            value.Value = reader.Member<int>();
+
+        public override bool ReadKeyed(ref MemberReader reader, int key, ref Reading value) =>
+            throw new NotSupportedException();
+    }
+}
+```
+
+An exception the function throws — a `BinaryConfigurationException` from a description the contract's
+constructor refuses, for one — is raised by the operation that first uses the type, not by the context's
+constructor, and the next use calls the function again. Threads that use the type for the first time at
+once may each call it; one contract is kept.
+
 ## What a contract implements
 
 The constructor of `TypeContract<T>` takes the description the serializer checks every call against:
@@ -123,13 +171,13 @@ The constructor of `TypeContract<T>` takes the description the serializer checks
 |---|---|
 | `layout` | `MemberLayout.Positional` or `MemberLayout.Keyed` |
 | `members` | one `MemberDescription(name, memberType, key)` per member, in the order the contract writes them: position order under a positional layout with every key `null`, ascending key order under a keyed one with every key given |
-| `canBeConstructed` | whether `Create` produces an instance to read into; `false` for a type that is written but never read, such as one with no parameterless constructor — reading it is a `BinaryTypeException` |
+| `canBeConstructed` | whether `Create` produces an instance to read into; `false` for a type that is written but never read, or one read through a constructor with parameters (`UseConstructor`) — reading a type that is neither is a `BinaryTypeException` |
 
 and the type implements four methods:
 
 | Method | What it does |
 |---|---|
-| `Create` | the instance a payload is read into, before any member is read: a new object, or `default` for a struct |
+| `Create` | the instance a payload is read into, before any member is read: a new object, or `default` for a struct; never called when `canBeConstructed` is `false` |
 | `Write` | one `writer.Member(value)` per member in order under a positional layout; one `writer.Member(key, value)` per member in ascending key order under a keyed one |
 | `ReadPositional` | positional layout: one `reader.Member<T>()` per member, in the same order |
 | `ReadKeyed` | keyed layout: called once for each field of the payload, with its key; a known key reads its member with one `reader.Member<T>()` and returns `true`, an unknown one returns `false` and the field is skipped |
@@ -138,6 +186,172 @@ The serializer checks every call against the description — the member, its exa
 many calls — and a call that disagrees is a `BinaryTypeException` naming the type and the member, never
 a damaged payload. The member type is the exact type the member is written and read as: a member
 declared `List<Line>` is described as `typeof(List<Line>)` and read with `reader.Member<List<Line>>()`.
+
+## An accessor table
+
+A contract can also hand the serializer its members as a table of typed accessors: one getter and one
+setter per member, in the order of the description. The serializer then reads and assigns the members
+through the table itself, instead of calling `Write` and the read methods for each one. Build the table
+with `MemberAccessors<T>`, whose `Member` takes a `MemberGetter<T, TMember>` and a
+`MemberSetter<T, TMember>`, and hand it over with `UseAccessors` from the contract's constructor:
+
+```csharp
+using ViShap.Viper;
+using ViShap.Viper.Contracts;
+
+var context = new PriceContracts();
+var serializer = new BinarySerializer(BinarySerializerOptions.Configure().WithContracts(context).Build());
+
+var price = new Price { Amount = 12.50m, Currency = "EUR" };
+Price? copy = serializer.Deserialize(serializer.Serialize(price, context.Price), context.Price);
+Console.WriteLine($"{copy!.Amount} {copy.Currency}");   // 12.50 EUR
+
+public sealed class Price
+{
+    public decimal Amount { get; set; }
+    public string Currency { get; set; } = "";
+}
+
+public sealed class PriceContracts : BinarySerializerContext
+{
+    public PriceContracts()
+    {
+        Add(new PriceContract());
+        Add(SupportedTypes.Object<Price>());
+        Price = TypeInfo<Price>();
+    }
+
+    public BinaryTypeInfo<Price> Price { get; }
+
+    private sealed class PriceContract : TypeContract<Price>
+    {
+        public PriceContract()
+            : base(
+                MemberLayout.Positional,
+                [new("Amount", typeof(decimal), null), new("Currency", typeof(string), null)],
+                canBeConstructed: true)
+        {
+            UseAccessors(new MemberAccessors<Price>()
+                .Member(static (in Price o) => o.Amount, static (ref Price o, decimal v) => o.Amount = v)
+                .Member(static (in Price o) => o.Currency, static (ref Price o, string v) => o.Currency = v));
+        }
+
+        public override Price Create() => new();
+
+        public override void Write(ref MemberWriter writer, in Price value)
+        {
+            writer.Member(value.Amount);
+            writer.Member(value.Currency);
+        }
+
+        public override void ReadPositional(ref MemberReader reader, ref Price value)
+        {
+            value.Amount = reader.Member<decimal>();
+            value.Currency = reader.Member<string>();
+        }
+
+        public override bool ReadKeyed(ref MemberReader reader, int key, ref Price value) =>
+            throw new NotSupportedException();
+    }
+}
+```
+
+The table is checked against the description when it is handed over: an entry for each member, each
+for the member's exact type, handed over once and before the contract is added to a context — anything
+else is a `BinaryConfigurationException`. A member is written and read through its entry exactly as
+`writer.Member` and `reader.Member` write and read it, under a positional layout and a keyed one alike.
+The contract keeps implementing `Write` and the read methods, and they must agree with the table: the
+serializer still calls `Write` when a value is written through a [`[BinaryUnion]`](polymorphism.md) base
+whose arm the type is, and the read methods when a read is traced for diagnostics
+([`BinaryFormatDumper`](diagnostics.md)). The source generator writes a table for every contract it emits.
+
+## A constructor with parameters
+
+A type whose members a constructor takes is read through `UseConstructor`, called from the contract's
+constructor before `UseAccessors`. The serializer reads the members into a value of your own —
+`TValues`, one place per member — through a second table, then calls a `MemberConstructor<TValues, T>`
+that makes the instance from them. `start` creates the values before anything is read, so the value it
+gives a member is the one that member keeps when a keyed payload leaves it out. The table over `T` then
+needs only getters: `Member` with a single `MemberGetter<T, TMember>` adds a member that is written and
+never assigned.
+
+```csharp
+using ViShap.Viper;
+using ViShap.Viper.Contracts;
+
+var context = new RateContracts();
+var serializer = new BinarySerializer(BinarySerializerOptions.Configure().WithContracts(context).Build());
+
+Rate? copy = serializer.Deserialize(serializer.Serialize(new Rate("EUR", 1.08m), context.Rate), context.Rate);
+Console.WriteLine($"{copy!.Currency} {copy.Value}");   // EUR 1.08
+
+public sealed class Rate(string currency, decimal value)
+{
+    public string Currency { get; } = currency;
+    public decimal Value { get; } = value;
+}
+
+public sealed class RateContracts : BinarySerializerContext
+{
+    public RateContracts()
+    {
+        Add(new RateContract());
+        Add(SupportedTypes.Object<Rate>());
+        Rate = TypeInfo<Rate>();
+    }
+
+    public BinaryTypeInfo<Rate> Rate { get; }
+
+    private struct Values
+    {
+        public string Currency;
+        public decimal Value;
+    }
+
+    private sealed class RateContract : TypeContract<Rate>
+    {
+        public RateContract()
+            : base(
+                MemberLayout.Positional,
+                [new("Currency", typeof(string), null), new("Value", typeof(decimal), null)],
+                canBeConstructed: false)
+        {
+            UseConstructor(
+                static () => new Values { Currency = "" },
+                new MemberAccessors<Values>()
+                    .Member(static (in Values v) => v.Currency, static (ref Values v, string m) => v.Currency = m)
+                    .Member(static (in Values v) => v.Value, static (ref Values v, decimal m) => v.Value = m),
+                static (ref Values v) => new Rate(v.Currency, v.Value));
+
+            UseAccessors(new MemberAccessors<Rate>()
+                .Member(static (in Rate o) => o.Currency)
+                .Member(static (in Rate o) => o.Value));
+        }
+
+        public override Rate Create() => throw new NotSupportedException();
+
+        public override void Write(ref MemberWriter writer, in Rate value)
+        {
+            writer.Member(value.Currency);
+            writer.Member(value.Value);
+        }
+
+        public override void ReadPositional(ref MemberReader reader, ref Rate value) =>
+            throw new NotSupportedException();
+
+        public override bool ReadKeyed(ref MemberReader reader, int key, ref Rate value) =>
+            throw new NotSupportedException();
+    }
+}
+```
+
+The values table is held to the description as the accessor table is, and each of its entries must
+assign; `UseConstructor` is handed over once. An accessor table with an entry that has no setter is a
+`BinaryConfigurationException` unless the contract reads through a constructor. The serializer never
+calls `Create`, `ReadPositional` or `ReadKeyed` of such a contract, refuses a cycle through its type and
+refuses to populate it, and a `MemberConstructor` that returns `null` is a `BinaryTypeException`. The
+source generator writes all of this for a type the serializer reads through a
+[constructor](contracts.md#construction), with a struct of its own as the values.
 
 ## A keyed contract
 
@@ -436,16 +650,19 @@ same contract.
 - A description that cannot be checked — an undefined layout, a null member, a key under a positional
   layout, a keyed member without a key, keys out of order or repeated, a negative key, an empty name — is
   a `BinaryConfigurationException` from the constructor.
-- A context holds one contract per type and adds each supported type once; a second one, and anything
-  added after options were built with the context, is a `BinaryConfigurationException`. `TypeInfo<T>()`
+- A context holds one contract per type, added as an instance or as the function that creates it, and adds
+  each supported type once; a second one, and anything added after options were built with the context,
+  is a `BinaryConfigurationException`. A function that returns `null` is one too, raised where the type is
+  first used. `Add(null)` names neither overload; cast the `null` to say which one you mean. `TypeInfo<T>()`
   for a type the context did not make supported, other than a scalar, is one too.
 - A context, and every contract in it, is shared by every operation and thread that uses the options:
   keep no per-call state in either.
 - A contract held for a type the serializer encodes by a dedicated encoding — a collection, a string, a
   scalar — is never consulted.
-- An exception your contract throws — from `Create`, `Write`, `ReadPositional` or `ReadKeyed` — is yours
-  and reaches the caller unchanged; a write it interrupts leaves nothing in its destination. A class
-  contract whose `Create` returns `null` is a `BinaryTypeException`.
+- An exception your contract throws — from `Create`, `Write`, `ReadPositional` or `ReadKeyed`, or from a
+  getter or a setter of its tables, `start` or its `MemberConstructor` — is yours and reaches the caller
+  unchanged; a write it interrupts leaves nothing in its destination. A class contract whose `Create` or
+  `MemberConstructor` returns `null` is a `BinaryTypeException`.
 - The encoding a supported type receives is the one the serializer would build for it by reflection,
   whichever context adds it, so the first context of the process that adds a type supplies it for every
   serializer, and nothing a context adds changes how another configuration writes or reads.

@@ -21,9 +21,9 @@ dotnet test tests/ViShap.Viper.Serialization.Tests/ViShap.Viper.Serialization.Te
 dotnet run --project benchmarks/ViShap.Viper.Serialization.Benchmarks --configuration Release
 ```
 
-CI (`.github/workflows/ci.yml`) runs restore → build → the serialization and generator test projects on every PR and push to `main`, `release/**` and `support/**`, and a `native-aot` job that publishes `tests/ViShap.Viper.AotConsumer` with native AOT on Linux (clang, zlib1g-dev), fails on any trimming or AOT warning, runs it and compares its output with the JIT run's. Locally on Windows the publish needs the Visual Studio C++ tools: `dotnet publish tests/ViShap.Viper.AotConsumer -c Release -r win-x64`. CD (`cd.yml`) fires on `v*` tags: a stable `vX.Y.Z` must point exactly at `origin/main` HEAD; a pre-release `vX.Y.Z-alpha.N`, `-beta.N` or `-rc.N` must point at a commit on a `release/*` branch of origin, and is refused once `vX.Y.Z` exists. It packs all four packages with `-p:Version=<tag minus v>` and pushes them to NuGet. Version comes solely from the tag — no version properties in the `.csproj` files.
+CI (`.github/workflows/ci.yml`) runs restore → build → the serialization and generator test projects on every PR and push to `main`, `release/**` and `support/**`, the seeded mutation fuzzer of `Hostile/Fuzz/` again at 5 000 inputs a target (`VIPER_FUZZ_ITERATIONS`, `VIPER_FUZZ_SEED`), and a `native-aot` job that publishes `tests/ViShap.Viper.AotConsumer` with native AOT on Linux (clang, zlib1g-dev), fails on any trimming or AOT warning, runs it and compares its output with the JIT run's. Locally on Windows the publish needs the Visual Studio C++ tools: `dotnet publish tests/ViShap.Viper.AotConsumer -c Release -r win-x64`. CD (`cd.yml`) fires on `v*` tags: a stable `vX.Y.Z` must point exactly at `origin/main` HEAD; a pre-release `vX.Y.Z-alpha.N`, `-beta.N` or `-rc.N` must point at a commit on a `release/*` branch of origin, and is refused once `vX.Y.Z` exists. It packs all four packages with `-p:Version=<tag minus v>` and pushes them to NuGet. Version comes solely from the tag — no version properties in the `.csproj` files. `fuzz.yml` runs nightly (and on demand, with the minutes a target): it publishes `tests/ViShap.Viper.Fuzz`, instruments Core and Serialization with SharpFuzz, runs each target of `FuzzCatalog` under libFuzzer from `tests/ViShap.Viper.Fuzz/Corpus/<target>/`, and uploads the merged corpus and any crash as artifacts; the owner commits a grown corpus. Locally: `dotnet run --project tests/ViShap.Viper.Fuzz -c Release -- --replay tests/ViShap.Viper.Fuzz/Corpus`; instrumented code runs only inside `Fuzzer.LibFuzzer.Run`, so a target is resolved on its first input.
 
-Branches, tags, the release cycle, SemVer rules, fixture freezing and benchmark baselines are defined in `internal/Development-Workflow.md` (Russian). It binds the owner, every agent and every skill (`viper_tester`, `viper_bencher`, `viper_auditor`, `viper_auditor_next`, `viper_conformance_auditor`, `viper_refactorer`); follow it for anything about how work moves through the repository.
+Branches, tags, the release cycle, SemVer rules, fixture freezing and benchmark baselines are defined in `internal/Development-Workflow.md` (Russian). It binds the owner, every agent and every skill (`viper_engine`, `viper_tester`, `viper_bencher`, `viper_auditor`, `viper_auditor_next`, `viper_conformance_auditor`, `viper_refactorer`); follow it for anything about how work moves through the repository.
 
 ## Where the authoritative information lives
 
@@ -37,6 +37,9 @@ same change. `Api/DocumentationExampleTests` holds the rule: it compiles every b
 source generator, runs the programs, and names the page and line of what fails. No page cites `internal/`,
 names a retired API or carries an adjective about performance (`Benchmark-Plan.md` §28). Everything
 below is engineering material — for the contributor and for Claude Code — and lives under `internal/`.
+`internal/` is kept out of git (`.gitignore`): it exists only in the owner's working copy, so nothing in
+`src/`, `tests/`, `benchmarks/` or CI reads a file there — what a test needs from the contract, such as
+the member surface of §3.6 (`Fixtures/MemberSurface.txt`), is a tracked file beside the test.
 
 Every file under `internal/` carries its class at its head, and `internal/README.md` states the
 classes: **normative** (the contract), **plan** (a checklist of work to do or repeat), **operational**
@@ -70,6 +73,13 @@ system). Where a historical document and the contract disagree, the contract is 
   would cost under SemVer. Nothing here is decided; an idea becomes work only through a plan.
 - `internal/Benchmark-Graceful-Stop.md` — *plan.* A decided backlog item for the benchmark harness,
   done in `rc.2` (P6).
+- `internal/v1.1/V1.1-Plan.md` — *plan.* The plan of `v1.1.0`: the rules of the release (§0), the
+  inventory of what is in and out (§1), the owner's decisions E1–E14 (§2, §2.7) and the stages V0–V11
+  with their gates and Progress table (§3, §5). The `viper_engine` skill works it. Beside it:
+  `Audit-Brief.md` — *plan*: the brief of the conformance audit of `v1.1.0-rc.1`;
+  `Audit-Conformance.md` — *plan* until its closure, then *historical* (Russian): the report of that
+  audit and its findings `V11-nn`; `E1-Contract-Draft.md` — *historical*: the contract text of E1 as
+  drafted in V3, applied to the contract in V4.
 - `internal/rc2/` — the work before `v1.0.0`. `RC2-Plan.md`, `Native-AOT-Design.md` and
   `Audit-Brief.md` — *plan*: the plan of `rc.2` with the owner's decisions and its Progress table, the
   approved design of native AOT through the context, and the brief of the `rc.2` conformance audit.
@@ -104,20 +114,22 @@ system). Where a historical document and the contract disagree, the contract is 
 - Operational besides the workflow: this file, `internal/README.md`, the skills under
   `.claude/skills/`, the package READMEs and `docs/`.
 
-Current state: `src/` matches the contract. The architecture rework, its reconciliation, the consumer
-documentation, the release conformance audit and its closure check (R9e) are done, and `v1.0.0-rc.1` is
-tagged. The work before `v1.0.0` is `internal/rc2/RC2-Plan.md`: the public type-contract seam and the
-source generator (P1–P4), the generator profile, the engine fast path and native AOT through the context
-(P4a–P4d), the executable examples (P5f), the Track B adapters and the graceful stop of the harness (P6)
-and the documentation (P7) are done. The audit of `rc.2` (P8), run by `viper_conformance_auditor` from its
-brief `internal/rc2/Audit-Brief.md`, wrote `internal/rc2/Audit-Conformance.md` with findings RC2-01…RC2-13,
-fixed on two `bugfix/rc2-audit-*` branches; its closure session found RC2-14…RC2-16 and fixed and
-closed them on `audit/rc2-closure`; `v1.0.0-rc.2` is tagged at `fdd4c30` and published, and the release
-of `v1.0.0` — `release/v1.0.0` into `main`, then the tag — is the owner's next step. The other additive
-features were deferred past `v1.0.0` into `internal/ideas/`. The public API is fully
-XML-documented and `GenerateDocumentationFile` is on, so the docs ship beside the assemblies. CS1591
-stays a warning — `Api/PublicSurfaceTests` is what holds the line, by comparing the exported surface
-with the generated XML file. The suite is 2 322 tests, and the generator's 46, green in Debug and Release.
+Current state: `src/` matches the contract. `v1.0.0` was released on 2026-10-26 from the plan of
+`internal/rc2/RC2-Plan.md`, whose stages, audit and closure are done; `v1.0.1` and `v1.0.2` are
+documentation and metadata patches, and `v1.0.3` reads hashed containers with a seeded comparer for
+built-in key types (Q16 of `internal/QA-Plan.md`); `v1.0.4` refuses a `DateTime` out of range, reads
+`SortedList<,>` sorted and checks the thread's stack on every structural level. The Track A baseline of `v1.0.0` is
+`benchmarks/ViShap.Viper.Serialization.Benchmarks/Baselines/v1.0.0/`; Track B is deferred by the owner. The open work is `v1.1.0`, on
+`release/v1.1.0`, planned in `internal/v1.1/V1.1-Plan.md` and executed by the `viper_engine` skill: an
+engine release that removes the machinery around the engine's checks — the frame, the call, the
+per-member dispatch (`internal/performance/PERF-13`) — with no byte on the wire changed, no guarantee
+weakened and the public surface only grown. Features not taken into a release stay in
+`internal/ideas/`.
+
+The public API is fully XML-documented and `GenerateDocumentationFile` is on, so the docs ship beside
+the assemblies. CS1591 stays a warning — `Api/PublicSurfaceTests` is what holds the line, by comparing
+the exported surface with the generated XML file. The suite is 2 530 tests, and the generator's 52,
+green in Debug and Release.
 
 Public XML documentation is written for the NuGet consumer reading it on hover: what the member does,
 what it takes, what it returns, which exception it raises. It never cites `internal/System-Contract.md` and
@@ -146,7 +158,7 @@ type fails the build's test run until the contract lists it.
 
 - `ViShap.Viper.Core` — contracts only, no dependencies: attributes, the `CompressionAlgorithm`/`ChecksumAlgorithm`/`EncryptionAlgorithm` enums with their `ICompressionAlgorithm`/`IChecksumAlgorithm`/`IEncryptionAlgorithm` primitives and the `No*` pass-throughs, `SecretKey`/`IKeyProvider`, and the exception hierarchy (all derive from `BinarySerializerException`). Core carries **no policy**: no limits, no orchestration, nothing that enforces a resource ceiling.
 - `ViShap.Viper.Serialization` — the entire engine, and the built-in algorithms and key providers (`DeflateCompression`, `BrotliCompression`, `Crc32Checksum`, `XxHash3Checksum`, `XxHash128Checksum`, `Aes256GcmEncryption`, `ChaCha20Poly1305Encryption`, `StaticKeyProvider`, `DelegateKeyProvider`, `HkdfKeyProvider`). Depends on Core + `System.IO.Hashing`. Its package carries `buildTransitive/ViShap.Viper.Serialization.targets`, which sets the runtime switch `ViShap.Viper.ReflectionPath.IsEnabled` from the MSBuild property `ViperReflectionEnabled` (false under `PublishAot` or `PublishTrimmed`) and makes the property visible to the generator; a project of this repository that needs it imports the file directly.
-- `ViShap.Viper.Generator` — the Roslyn incremental source generator (`netstandard2.0`, packed to `analyzers/dotnet/cs`, a development dependency): writes the `TypeContract<T>` of every type a `[BinaryContext]` class reaches makes every type the context reaches supported (`SupportedTypes`), gives the context a `BinaryTypeInfo<T>` property per listed type, and reports contract mistakes as diagnostics VPR001…VPR021. It runs only in the compiler; no shipped assembly references it.
+- `ViShap.Viper.Generator` — the Roslyn incremental source generator (`netstandard2.0`, packed to `analyzers/dotnet/cs`, a development dependency): writes the `TypeContract<T>` of every type a `[BinaryContext]` class reaches makes every type the context reaches supported (`SupportedTypes`), gives the context a `BinaryTypeInfo<T>` property per listed type, and reports contract mistakes as diagnostics VPR001…VPR023. It runs only in the compiler; no shipped assembly references it.
 - `ViShap.Viper` — meta-package, references the three, ships no code; the generator flows to the consumer as an analyzer.
 
 **Namespaces do not follow the folder/assembly layout.** Everything roots at `ViShap.Viper.*` regardless of project (e.g. `src/ViShap.Viper.Serialization/Io/` → `ViShap.Viper.Io`). The *public* API (`BinarySerializer`, `BinarySerializerOptions`, `PooledPayload`, `BinarySerializerContext`, `BinaryTypeInfo<T>`, the attributes) sits in the bare `ViShap.Viper` namespace so consumers need one `using`; the type-contract seam a hand-written or generated contract is written against (`TypeContract<T>`, `MemberWriter`, `MemberReader`, `MemberDescription`, `MemberLayout`) and the supported types a context adds (`SupportedTypes`, `SupportedType`) sit in `ViShap.Viper.Contracts`, though its files live in `Engine/Contracts/`. `GlobalUsings.cs` imports every sub-namespace, so new files in the Serialization project usually need no `using` for in-project types.
@@ -171,7 +183,8 @@ Engine                      typed codecs, one per declared type (FormatterCache<
 WireReader / WireWriter     ref structs over memory, the only access to payload bytes
 Formatters                  shapes only: IScalarFormatter<T>, sequence / map / array shapes, typed composites
 Type contracts              TypeContract<T>: member order, access, construction (ReflectedContract<T>),
-                            reached only through MemberWriter / MemberReader
+                            reached only through MemberWriter / MemberReader or an accessor table
+                            (MemberAccessors<T>) the engine walks
 Algorithms                  pure mechanics over spans
 ```
 
@@ -203,7 +216,7 @@ These are why the codebase does not carry a security check in every class. Do no
 
 1. **Byte monopoly.** `WireReader`/`WireWriter` (`Io/`) are the only types that parse or produce payload bytes; the phases and the finished frame carry them as opaque spans. They are `ref struct`s over memory and are passed by `ref`, never stored: `WireReader` reads a span or a `ReadOnlySequence<byte>`, `WireWriter` writes into the serializer's pooled `PayloadBuffer`, and there is no stream under the engine. Fixed-size reads throw `BinaryFormatException` on truncation, strings and blobs are bounded by their limits, and every declared length is compared with `WireReader.Remaining` — exact, because the bytes are in memory — before anything is allocated. A composite formatter gets `ref CompositeReader`/`ref CompositeWriter`, which only the engine's entry creates and which expose no raw integer.
 2. **Validated counts.** A loop the engine runs over wire data — container elements and keyed fields — is bounded only by an `ElementCount`, whose sole factory checks the count against its limit and charges the element or keyed-field budget; a formatter reads no count, and the header's service records are bounded by the 4 096-byte header. There is no other way to obtain one, so "read a length, then allocate" is not expressible.
-3. **Engine-owned traversal.** The engine's codecs (`Engine/Codecs/`) own all recursion: null — folded into a value's first number, or a flag — and the reference frame, depth scopes, node budget, reference identity and scopes, cycle detection, the union tag, the keyed layout, and the element loop of every container. A shape receives no count and no primitive, and a type contract receives only a `MemberWriter`/`MemberReader`, which expose one member value per call and nothing else; the engine checks every contract call against the contract's description, and refuses a copy or a default instance of either (an operation-wide count of member calls), so a public contract cannot step around the checks. A formatter never writes a loop over attacker-controlled data.
+3. **Engine-owned traversal.** The engine's codecs (`Engine/Codecs/`) own all recursion: null — folded into a value's first number, or a flag — and the reference frame, depth scopes, node budget, reference identity and scopes, cycle detection, the union tag, the keyed layout, and the element loop of every container. A shape receives no count and no primitive, and a type contract receives only a `MemberWriter`/`MemberReader`, which expose one member value per call and nothing else, or hands the engine an accessor table (`MemberAccessors<T>`, one getter and setter per member) that the engine checks once against the description and walks itself; the engine checks every contract call against the contract's description, and refuses a copy or a default instance of either (an operation-wide count of member calls), so a public contract cannot step around the checks. A formatter never writes a loop over attacker-controlled data.
 
 ### Adding a formatter
 
@@ -212,7 +225,7 @@ A declared type resolves once to the engine's codec for it, held in the static f
 - `IScalarFormatter<T>` — a self-contained value with no children and no data-driven allocation, through the checked primitives of `WireReader`/`WireWriter`; it states its `MinimumWireSize`. A reference type begins with a length or a count that its formatter writes one higher; the engine writes its null as that number's zero.
 - `ISequenceShape<TCollection, TElement, TBuilder, TEnumerator>` — count, enumerate, build and complete; the engine's `SequenceCodec` owns count, loop, depth, nodes and identity. A builder that is not the final instance sets `BuilderIsInstance = false`, a LIFO container sets `ReverseOnWrite`, a collection that keeps its elements contiguously (`List<T>`) answers `TryGetSpan` and is written from the span, and otherwise a struct enumerator keeps writing free of allocation.
 - `IMapShape<TMap, TKey, TValue, TBuilder, TEnumerator>` — the same, for key/value entries.
-- `IArrayShape<TCollection, TElement>` — a sequence whose elements lie in one array: the engine writes them from the span it exposes and reads them into an array of their final length, which the shape wraps.
+- `IArrayShape<TCollection, TElement>` — a sequence whose elements lie in one array: the engine writes them from the span it exposes and reads them into an array of their final length, which the shape wraps; elements that are fixed-width numbers or characters go as one block of their little-endian bytes (`RawElements<T>`), the same bytes as one by one.
 - `ICompositeFormatter<T>` — a fixed, type-determined child layout (tuples, pairs, lazies) or an irregular one (array rank), through `CompositeReader`/`CompositeWriter`, which offer child values, a validated array shape and the elements behind it — and no raw integer.
 
 A generic definition's shape is closed once per type; there is no cache of reflective accessors, because a shape calls the collection's own members. No shape fits a plain object: a type no rule claims is member-encoded through its `TypeContract<T>`, and there is no catch-all shape that could shadow a specific one.
@@ -221,7 +234,7 @@ The shapes and the codecs are deliberately `internal` for v1.0; publishing them 
 
 ### Versioned envelope
 
-`BinarySerializer` builds one pipeline per supported version. Writing uses `options.WriteVersion` (default `BinaryFormatConstants.LatestVersion` = 1). Reading a V1 payload is *self-describing*: `FormatRouter` decodes magic `0x52455342` + the varint version from the bytes the source has already delivered and dispatches — nothing is read twice and no source rewinds; bytes without the magic are read as V0 only when `AllowV0Fallback` is set, and are otherwise rejected rather than guessed at. Every source is read from memory: a stream or a pipe is buffered by `Pipeline/FrameReader` exactly as far as the frame extends — the identifying bytes, then as much of the header as `BinaryFormatHeaderV1.TryMeasure` says it holds, then the rest of the declared frame — so **any stream is read, seekable or not**, and nothing past the frame is taken. A span or a sequence without a bytes-consumed form must be exactly one frame. Asynchronous methods await only the frame's bytes (reading) or the output (writing); the engine never awaits.
+`BinarySerializer` builds one pipeline per supported version. Writing uses `options.WriteVersion` (default `BinaryFormatConstants.LatestVersion` = 1). Reading a V1 payload is *self-describing*: the magic `0x52455342` + the varint version are decoded from the bytes the source has already delivered, a version 1 frame goes straight to the V1 pipeline, whose frame with no service record is read by a short path that applies the general reader's checks, and `FormatRouter` dispatches everything else — nothing is read twice and no source rewinds; bytes without the magic are read as V0 only when `AllowV0Fallback` is set, and are otherwise rejected rather than guessed at. Every source is read from memory: a stream or a pipe is buffered by `Pipeline/FrameReader` exactly as far as the frame extends — the identifying bytes, then as much of the header as `BinaryFormatHeaderV1.TryMeasure` says it holds, then the rest of the declared frame — so **any stream is read, seekable or not**, and nothing past the frame is taken. A span or a sequence without a bytes-consumed form must be exactly one frame. Asynchronous methods await only the frame's bytes (reading) or the output (writing); the engine never awaits.
 
 V0 and V1 are peers with different jobs, not a current format and a deprecated one — see `internal/System-Contract.md` §10.
 
@@ -232,7 +245,7 @@ Adding a format version means a pipeline registered in `BinarySerializer`; the r
 
 ### Member layouts
 
-`TypeContract<T>` (`Engine/Contracts/`, public in `ViShap.Viper.Contracts`) is the single description of a member-encoded type, used identically by reader and writer. It supplies member order, member access, construction and the response to a known key — `Create`, `Write` (`MemberWriter.Member(value)` positional, `Member(key, value)` keyed), `ReadPositional` and `ReadKeyed` (`MemberReader.Member<T>()` for both). The engine uses the contract the operation's options supply through a `BinarySerializerContext` (`WithContracts`, snapshotted as a `ContractSet` on `OperationState`), and otherwise `ReflectedContract<T>`, which compiles one typed getter and setter per member, so a struct owner is assigned in place and nothing is boxed; `RequireGeneratedContracts` turns that fallback into `BinaryConfigurationException`. The engine sees a contract through the internal `ITypeContract`:
+`TypeContract<T>` (`Engine/Contracts/`, public in `ViShap.Viper.Contracts`) is the single description of a member-encoded type, used identically by reader and writer. It supplies member order, member access, construction and the response to a known key — `Create`, `Write` (`MemberWriter.Member(value)` positional, `Member(key, value)` keyed), `ReadPositional` and `ReadKeyed` (`MemberReader.Member<T>()` for both). The engine uses the contract the operation's options supply through a `BinarySerializerContext` (`WithContracts`, snapshotted as a `ContractSet` on `OperationState`; a contract added as a function is created on the type's first lookup and kept), and otherwise `ReflectedContract<T>`, which compiles one typed getter and setter per member, so a struct owner is assigned in place and nothing is boxed — except the values of a type read through a constructor with parameters, which it reads into an `object?[]` (a generated contract reads them into a struct) — and hands them to the engine as its accessor table; `RequireGeneratedContracts` turns that fallback into `BinaryConfigurationException`. The engine sees a contract through the internal `ITypeContract`:
 
 - **Positional** (default) — members ordered by `[BinaryOrder]` then ordinal name. Public read/write properties and public non-readonly fields are included; non-public ones need `[BinaryInclude]`; `[BinaryIgnore]` excludes. Compiler-generated fields and indexers are skipped. A delegate-typed member is **rejected** — it carries behaviour, not data — so it must be marked `[BinaryIgnore]`. Field order *is* the wire format.
 - **Keyed** (`[BinaryContract]` plus `[BinaryKey(n)]` on every eligible member) — each field is written as `varint key, int32 length, payload`, sorted by key; the length is fixed-width because it is patched after the field is written, and the field count before the fields carries a keyed class's null (count + 1) when it is not reference-framed. Unknown keys are length-skipped, which is what makes schema evolution tolerant. Payload-level, so it works under both format versions; the length is patched in the serializer's buffer after the field is written, so no destination needs to seek.
@@ -249,7 +262,7 @@ Polymorphism: `[BinaryUnion(tag, typeof(Derived))]` on a base class or interface
 
 Null is written once, in the first number a value begins with: `0` is null, any other value is the number plus one — a string's length, a sequence's or map's count, a keyed class's field count, a `BitArray`'s bit count, a multi-dimensional array's rank. A value with no leading number — a positional object, a union, `Tuple<…>`, `Lazy<T>`, `Nullable<T>` — carries a flag byte; `ImmutableArray<T>` folds `default` into its count. Structural numbers are minimal varints; data stays fixed-width.
 
-References: with `PreserveReferences`, one varint frame precedes every structural reference-typed value, containers included — `0` null, `((id << 1) | 0) + 1` a first occurrence, `((id << 1) | 1) + 1` a back reference — and the number after it carries no `+ 1`. Ids are explicit, so skipping an unknown keyed field cannot desynchronise them. Ids are unique but visible only along the ancestor chain, so a back reference never crosses two sibling keyed fields and skipping an unknown field can never dangle. Without the option a cycle throws `BinaryTypeException`; it is found by searching the ancestor stack of the current path (a pooled array no deeper than `MaxDepth`), so an instance repeated along two paths is written again, not refused. The reference tables are pooled per operation and returned cleared. A member-encoded type is created through its contract — a parameterless constructor, or `default` for a struct — and registered before its members are read, so a cycle back to it resolves. The polymorphic slot is the only place the engine boxes.
+References: with `PreserveReferences`, one varint frame precedes every structural reference-typed value, containers included — `0` null, `((id << 1) | 0) + 1` a first occurrence, `((id << 1) | 1) + 1` a back reference — and the number after it carries no `+ 1`. Ids are explicit, so skipping an unknown keyed field cannot desynchronise them. Ids are unique but visible only along the ancestor chain, so a back reference never crosses two sibling keyed fields and skipping an unknown field can never dangle. Without the option a cycle throws `BinaryTypeException`; it is found by searching the ancestor stack of the current path (its first eight entries held in the operation's state, the rest a pooled array no deeper than `MaxDepth`, and from a depth of 32 also a per-thread pooled index by reference kept in step with it, so the search does not grow with depth), so an instance repeated along two paths is written again, not refused. The reference tables are pooled per operation and returned cleared. A member-encoded type is created through its contract — a parameterless constructor, or `default` for a struct — and registered before its members are read, so a cycle back to it resolves. A class read through a constructor with parameters (`[BinaryConstructor]`, on a struct too, else for a class the single public constructor whose parameters name its members; `UseConstructor` on the contract, `Engine/Contracts/Construction.cs`) is read into values first and constructed after, so its id is held pending until then: a cycle through it is refused on write (it stays on the ancestor path) and on read, and `Populate` refuses it. Only a marked constructor brings in get-only and read-only members, so a constructor never changes what a type writes. The polymorphic slot is the only place the engine boxes.
 
 ### The source generator
 
@@ -265,7 +278,7 @@ through overrides, a hidden member as a second member); applies every rejection 
 plans access — direct for an accessible member, `[UnsafeAccessor]` otherwise, over the generic definition
 when the declaring type is generic. `Emitter` writes straight-line code with `\n` line endings, one file
 per contract. The pipeline carries only equatable models (`Models.cs`), never a symbol. It emits
-contracts, supported-type registrations and type information, and nothing of the traversal: no loop,
+contracts, each added to the context as the function that creates it (`Add<T>(Func<TypeContract<T>>)`, so a contract is built on its type's first use; `ContractSet` holds a `ContractSlot` per type) and each with the accessor table the engine walks — delegates closed over the contract, to one generated method per getter and setter, built from the same member access as its methods — and for a type read through a constructor a `Values` struct, its table and the constructor call (VPR022/VPR023 for a misplaced `[BinaryConstructor]`); supported-type registrations and type information, and nothing of the traversal: no loop,
 length, count, limit, frame, tag written or read, or byte; a union's tags appear only as the data of its
 `SupportedTypes.Union<T>` offer, held to its attributes (GEN-09). A rule changed in
 `ReflectedContract` is changed here in the same change, and `ByteIdentityTests` and the second
@@ -273,7 +286,9 @@ conformance run are the arbiter.
 
 ### Limits and budgets
 
-`SerializationLimits` is the public, immutable policy, validated once when options are built. `OperationState` carries the call's `SerializationBudget` — the per-operation accounting of elements, graph nodes, keyed fields and depth — and its `PhaseBudget`, the per-phase size policy; `WireReader` and `WireWriter` hold a reference to the state, so every charge lands in the one budget of the call. A declared count that the remaining bytes back is materialized at once — an array at its final length, a collection at its full capacity — and one they do not back grows as elements arrive. On read, the pipeline takes source bytes into memory within the wire budget, and the `WireReader` over them classifies running out as a limit breach when the budget cut the bytes and as malformed data otherwise; `WireReader.Slice` is the window over one declared keyed field. On write, `PayloadBuffer` refuses space past the payload budget, and the finished frame (`EncodedFrame`) is checked against the wire budget before it is copied to the destination once — so the budget counts only what the operation produces, a destination never has to seek, and a data or graph error leaves nothing in it. There is no stream decorator: metering and the field window are properties of the reader, the buffer and the frame.
+`SerializationLimits` is the public, immutable policy, validated once when options are built. `OperationState` carries the call's `SerializationBudget` — the per-operation accounting of elements, graph nodes, keyed fields and depth — and its `PhaseBudget`, the per-phase size policy; `WireReader` and `WireWriter` hold a reference to the state, so every charge lands in the one budget of the call. A declared count that the remaining bytes back is materialized at once — an array at its final length, a collection at its full capacity — and one they do not back grows as elements arrive. On read, the pipeline takes source bytes into memory within the wire budget, and the `WireReader` over them classifies running out as a limit breach when the budget cut the bytes and as malformed data otherwise; `WireReader.Slice` is the window over one declared keyed field. On write, `PayloadBuffer` refuses space past the payload budget — an operation rents it with `PayloadBuffer.Rent` from a cache of two per thread, and it goes back once, every segment cleared, its first small segment kept — and the finished frame (`EncodedFrame`, whose header is held inline when the frame has no service record) is checked against the wire budget before it is copied to the destination once — so the budget counts only what the operation produces, a destination never has to seek, and a data or graph error leaves nothing in it. There is no stream decorator: metering and the field window are properties of the reader, the buffer and the frame.
+
+Every depth scope (`SerializationBudget.EnterDepth`) also checks the thread's remaining stack (`RuntimeHelpers.TryEnsureSufficientExecutionStack`), so a level the stack could not hold is a limit like a level past `MaxDepth`. Tables keyed by what a payload chooses — hashed containers of built-in key types, the reader's and the dumper's reference ids — hash through `KeyComparer<T>`'s per-process seed, and `SortedList<,>` gathers its entries and adds them sorted (contract §21.5).
 
 Limit breaches throw `BinaryLimitException`; malformed data throws `BinaryFormatException`; unsupported versions or algorithms throw `BinaryFormatNotSupportedException`; tampering and protection downgrades throw `BinaryIntegrityException`.
 
@@ -304,7 +319,8 @@ Key material is a `SecretKey` (always an owned copy) obtained from an `IKeyProvi
   reasoning behind a decision belong in `internal/`.
 - The repository owner makes every commit. Never commit, push, or open a PR. Leave finished work in
   the working tree and report the changed paths.
-- Whenever the work reaches a natural commit point — a QA-plan section or stage closed, a defect
-  fixed, a session wrapped up — end the report with a ready commit message in English. Keep it
-  terse, as the history is: one subject line, optionally a short clause after a dash naming the
-  consequence. No body, no bullet list, no trailer. The detail belongs in the report and in `internal/`.
+- Whenever the work reaches a natural commit point — a QA-plan section or stage closed, a defect fixed,
+  a session wrapped up — end the report with a ready commit message in English. Keep it terse, as the
+  history is: one subject line, optionally a short clause after a comma or a colon (never an em or en
+  dash) naming the consequence. No body, no bullet list, no trailer. The detail belongs in the report
+  and in `internal/`.

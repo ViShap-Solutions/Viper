@@ -49,7 +49,9 @@ through members, array and collection elements, dictionary keys and values, null
 parameterless constructor and its `Default` property, so the class declares neither; makes every type it
 reaches supported, so the serializer builds nothing for it by reflection; and gives the context one
 property of [type information](aot.md) per listed type — `AppContracts.Default.Order` — named after the
-type (`List_Order` for `List<Order>`).
+type (`List_Order` for `List<Order>`). The constructor adds each contract as the function that creates
+it, so a contract is built the first time its type is used and a process pays only for the types it
+uses.
 
 Each contract describes its type exactly as the serializer does by reflection: the same members, in
 the same order, with the same keys. Payloads are the same bytes with the context and without it, so a
@@ -62,8 +64,12 @@ service that uses the generator and one that does not read each other's data.
 
 Public members are read and assigned directly. A non-public member marked `[BinaryInclude]` or
 `[BinaryKey]`, a property with an `init` or a non-public setter, and a constructor that is not public or
-that would leave `required` members unset are reached through `[UnsafeAccessor]`. A type does not have
-to be `partial` and does not have to be yours to change.
+that would leave `required` members unset are reached through `[UnsafeAccessor]`. Each contract hands
+the serializer an [accessor table](writing-contracts.md#an-accessor-table), one getter and setter per
+member, which the serializer walks itself. A type read through a
+[constructor with parameters](contracts.md#construction) is read into a struct of values and then
+constructed, so nothing is boxed. A type does not have to be `partial` and does not have to be yours to
+change.
 
 A type gets no generated contract, and is described by reflection as before, when the generator cannot
 see or name all of it: a type declared in another assembly or deriving from one, a type not accessible
@@ -193,3 +199,15 @@ MSBuild property `ViperReflectionEnabled` set to `false`. There, the type would 
 run time and its first use would be `BinaryConfigurationException`. Move the type into a project with a
 `[BinaryContext]` of its own, make it accessible from the context, or mark the member that stands in the
 way `[BinaryIgnore]`.
+
+### VPR022
+
+**Several constructors marked `[BinaryConstructor]`** (error). At most one constructor of a type names the
+way it is read. Remove the attribute from all but one.
+
+### VPR023
+
+**`[BinaryConstructor]` parameter names no member** (error). Every parameter of the marked constructor
+receives the member it is named after, ignoring case, which must be of exactly the parameter's type; this
+parameter names none, names two members that differ only in case, or names a member of another type.
+Rename the parameter after its member, or mark another constructor.
